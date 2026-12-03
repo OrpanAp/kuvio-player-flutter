@@ -215,9 +215,22 @@ Bug reports, focused improvements, and reproducible device-specific issues are w
 
 Do not attach copyrighted media or private files when reporting an issue.
 
-## License
+## License and ownership
 
-No **LICENSE** file is currently included in this repository. Until a license is added, the source code is not granted an open-source reuse license. Contact the repository owner before redistributing or reusing it.
+**Kuvio is proprietary software. All rights are reserved by the copyright holder.**
+
+You may view this public repository on GitHub, but public visibility does **not** mean that the software is open source or free to republish.
+
+Without prior written permission from the copyright holder, you may not:
+
+- Publish or submit Kuvio, or a modified/rebranded version, to Google Play, the Apple App Store, or any other app marketplace.
+- Compile, package, distribute, sell, sublicense, or commercially exploit Kuvio or binaries derived from it.
+- Copy, modify, adapt, or redistribute the source code or substantial portions of it.
+- Reuse Kuvio's name, logo, icons, or branding in a way that suggests an official release or affiliation.
+
+The full terms are in the [LICENSE](LICENSE) file. Third-party libraries and assets remain subject to their own licenses; this notice does not override those terms.
+
+For written permission, contact the repository owner through [GitHub](https://github.com/OrpanAp).
 
 ---
 
