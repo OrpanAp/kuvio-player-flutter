@@ -215,23 +215,23 @@ Bug reports, focused improvements, and reproducible device-specific issues are w
 
 Do not attach copyrighted media or private files when reporting an issue.
 
-## License and ownership
+## Learning purpose, license, and ownership
 
-**Kuvio is proprietary software. All rights are reserved by the copyright holder.**
+**Kuvio is shared publicly for learning and educational reference only. It is not currently offered as a public product release and is not intended for publication or distribution.**
 
-You may view this public repository on GitHub, but public visibility does **not** mean that the software is open source or free to republish.
+The repository is available so that people can study the project's structure, implementation, and technologies. Public visibility does **not** make Kuvio open source, grant permission to publish it, or make it available for reuse in another product.
 
-Without prior written permission from the copyright holder, you may not:
+Unless the copyright holder grants prior written permission, you may not:
 
-- Publish or submit Kuvio, or a modified/rebranded version, to Google Play, the Apple App Store, or any other app marketplace.
-- Compile, package, distribute, sell, sublicense, or commercially exploit Kuvio or binaries derived from it.
-- Copy, modify, adapt, or redistribute the source code or substantial portions of it.
-- Reuse Kuvio's name, logo, icons, or branding in a way that suggests an official release or affiliation.
+- Publish, submit, or release Kuvio, or a modified or rebranded version, through Google Play, the Apple App Store, another marketplace, or any other distribution platform.
+- Compile, package, distribute, sell, sublicense, host, or commercially exploit Kuvio or binaries derived from it.
+- Copy, modify, adapt, translate, or create derivative works from the source code.
+- Redistribute, mirror, or republish the source code or substantial portions of it.
+- Reuse the Kuvio name, logo, icons, screenshots, or other branding in a way that suggests an official release, endorsement, or affiliation.
 
-The full terms are in the [LICENSE](LICENSE) file. Third-party libraries and assets remain subject to their own licenses; this notice does not override those terms.
+All rights in Kuvio's original code, design, and branding remain reserved by the copyright holder. Third-party libraries and assets remain subject to their own licenses; this notice does not override those terms.
 
-For written permission, contact the repository owner through [GitHub](https://github.com/OrpanAp).
-
+See [LICENSE](LICENSE) for the full terms. For permission enquiries, contact the repository owner through [GitHub](https://github.com/OrpanAp).
 ---
 
 <p align="center">
