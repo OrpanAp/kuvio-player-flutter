@@ -153,7 +153,7 @@ Run it from the repository root. The script uses **keytool** to create an upload
 
 Expected outputs:
 
-- APKs: **build\app\outputs\flutter-apk\\**
+- APK output directory: <code>build\app\outputs\flutter-apk\</code>
 - Google Play App Bundle: **build\app\outputs\bundle\release\app-release.aab**
 
 **Protect your signing credentials.** The helper creates **android\app\upload-keystore.jks** and **android\key.properties**. Keep secure backups of the keystore and its passwords. Never commit either file or share them publicly. The Android ignore rules exclude these signing files.
