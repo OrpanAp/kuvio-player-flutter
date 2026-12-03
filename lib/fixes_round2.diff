@@ -1,0 +1,471 @@
+--- a/main.dart	2026-12-02 20:43:51.367543373 +0000
++++ b/main.dart	2026-12-02 20:43:51.420096596 +0000
+@@ -15,9 +15,10 @@
+ import 'ts_clean.dart';
+ import 'ui.dart';
+ 
+-// true = safer on emulators (fixes black video). On a real phone you can
+-// try false for smoother playback and lower battery use.
+-const bool kSoftwareRendering = true;
++// false = use the phone's video hardware (smooth, low battery, needed for big
++// 4K / tall screen-recording files). If a phone ever shows a BLACK picture,
++// set this to true.
++const bool kSoftwareRendering = false;
+ 
+ // One shared "brain" for the whole app.
+ final app = AppState();
+@@ -26,10 +27,8 @@
+   WidgetsFlutterBinding.ensureInitialized();
+   MediaKit.ensureInitialized(); // starts the FFmpeg/libmpv engine
+   SystemControls.init(onPip: app.setPip);
+-  await app.store.load(); // saved video positions
+-  await app.initAudioService(); // notification + lock-screen controls
+-  app.init();
+-  runApp(const PlayerApp());
++  runApp(const PlayerApp()); // first screen appears immediately
++  unawaited(app.start()); // everything slow happens after it is on screen
+ }
+ 
+ class AppState extends ChangeNotifier {
+@@ -46,6 +45,9 @@
+ 
+   // ---- remembered positions (local JSON file) ----
+   final ResumeStore store = ResumeStore();
++  // ticks every time a position is saved (the "Continue watching" card listens)
++  final ValueNotifier<int> resumeTick = ValueNotifier<int>(0);
++  int _resumeToken = 0; // cancels an older "jump to saved place" attempt
+   MediaItem? _tracked; // the item whose position we are saving
+   Duration _trackedPos = Duration.zero;
+   DateTime _lastSave = DateTime.fromMillisecondsSinceEpoch(0);
+@@ -85,6 +87,14 @@
+   MediaItem? get currentItem =>
+       (index >= 0 && index < queue.length) ? queue[index] : null;
+ 
++  // Startup work, done AFTER the first screen is drawn (no black wait).
++  Future<void> start() async {
++    await store.load(); // saved video positions
++    resumeTick.value++;
++    await initAudioService(); // notification + lock-screen controls
++    await init();
++  }
++
+   Future<void> init() async {
+     player.stream.playlist.listen((pl) {
+       if (pl.medias.isEmpty || pl.index < 0 || pl.index >= pl.medias.length) {
+@@ -256,6 +266,7 @@
+   Future<void> play(List<MediaItem> q, int start) async {
+     if (q.isEmpty) return;
+     _flushTracked(live: true); // save where the previous video was left
++    _resumeToken++; // cancel any older "jump to saved place"
+     if (shuffle) {
+       shuffle = false;
+       await player.setShuffle(false);
+@@ -268,16 +279,19 @@
+     repaired.clear();
+     notifyListeners();
+ 
+-    final medias = <Media>[];
+-    for (final it in q) {
+-      String src = it.path;
++    // check all files at the same time (much faster than one by one)
++    final sources = await Future.wait(q.map((it) async {
+       if (!it.isAudio && await needsTsMode(it.path)) {
+-        src = await server.urlFor(it.path); // cleaned live
+         repaired.add(it);
++        return await server.urlFor(it.path); // cleaned live
+       }
+-      final m = Media(src);
+-      _uriToItem[m.uri] = it;
+-      _itemUri[it] = m.uri;
++      return it.path;
++    }));
++    final medias = <Media>[];
++    for (var k = 0; k < q.length; k++) {
++      final m = Media(sources[k]);
++      _uriToItem[m.uri] = q[k];
++      _itemUri[q[k]] = m.uri;
+       medias.add(m);
+     }
+     final first = q[start];
+@@ -295,10 +309,15 @@
+   }
+ 
+   // ---- saved position helpers ----
++  final Map<MediaItem, Duration> _knownDur = {}; // real length of each video
++
+   void _saveTracked(Duration pos) {
+     final it = _tracked;
+     if (it == null) return;
+-    store.update(it.path, pos, player.state.duration);
++    final d = player.state.duration;
++    if (d > Duration.zero) _knownDur[it] = d;
++    store.update(it.path, pos, _knownDur[it] ?? Duration.zero);
++    resumeTick.value++;
+   }
+ 
+   // [live] = read the position from the player right now (the same video is
+@@ -306,51 +325,69 @@
+   void _flushTracked({bool live = false}) {
+     final it = _tracked;
+     if (it == null) return;
+-    if (live && it == currentItem) _trackedPos = player.state.position;
+-    store.update(it.path, _trackedPos, live ? player.state.duration : _durOf(it));
++    var dur = _knownDur[it] ?? Duration.zero;
++    if (live && it == currentItem) {
++      _trackedPos = player.state.position;
++      final d = player.state.duration;
++      if (d > Duration.zero) {
++        dur = d;
++        _knownDur[it] = d;
++      }
++    }
++    // never guess a length: a wrong one could wrongly mark the video as finished
++    if (dur > Duration.zero) store.update(it.path, _trackedPos, dur);
+     store.flush();
++    resumeTick.value++;
+   }
+ 
+-  final Map<MediaItem, Duration> _knownDur = {};
+-  Duration _durOf(MediaItem it) => _knownDur[it] ?? player.state.duration;
+-
+   Future<void> _onItemChanged(MediaItem it) async {
+     final old = _tracked;
+     if (old != null && old != it) {
+-      store.update(old.path, _trackedPos, _durOf(old));
++      final d = _knownDur[old];
++      if (d != null) store.update(old.path, _trackedPos, d);
+     }
+     _tracked = it;
+     _trackedPos = Duration.zero;
+     store.setLast(it.path);
+     final saved = store.resumeFor(it.path);
+     if (saved != null) await _seekWhenReady(it, saved);
++    resumeTick.value++;
+   }
+ 
+-  // Waits until the video is loaded, then jumps to the saved place.
++  // Jumps to the saved place and CHECKS that it worked. The new video needs a
++  // moment to load, and a jump sent too early is lost - so it retries.
+   Future<void> _seekWhenReady(MediaItem it, Duration saved) async {
++    final token = ++_resumeToken;
++    final end = DateTime.now().add(const Duration(seconds: 12));
+     try {
+-      var d = player.state.duration;
+-      if (d <= Duration.zero) {
+-        d = await player.stream.duration
+-            .firstWhere((x) => x > Duration.zero)
+-            .timeout(const Duration(seconds: 8));
+-      }
+-      if (currentItem != it) return;
+-      _knownDur[it] = d;
+-      if (saved < d - const Duration(seconds: 10)) {
+-        await player.seek(saved);
++      while (DateTime.now().isBefore(end)) {
++        if (token != _resumeToken || currentItem != it) return; // user moved on
++        final d = player.state.duration;
++        if (d > saved + const Duration(seconds: 10)) {
++          await player.seek(saved);
++          await Future.delayed(const Duration(milliseconds: 500));
++          if (token != _resumeToken || currentItem != it) return;
++          final p = player.state.position;
++          if ((p - saved).abs() < const Duration(seconds: 6)) {
++            _knownDur[it] = player.state.duration;
++            return; // landed on the saved place
++          }
++        } else {
++          await Future.delayed(const Duration(milliseconds: 250));
++        }
+       }
+-    } catch (_) {}
++      debugPrint('[resume] gave up jumping to $saved in ${it.fileName}');
++    } catch (e) {
++      debugPrint('[resume] error: $e');
++    }
+   }
+ 
+-  // The video to offer as "Continue watching" (null = nothing to resume).
++  // The video to offer as "Continue watching": the one you touched most
++  // recently that still has a saved place and still exists.
+   MediaItem? get continueItem {
+-    final p = store.lastPath;
+-    if (p == null || store.entry(p) == null) return null;
+-    for (final i in allItems) {
+-      if (i.path == p) return i;
+-    }
+-    return null;
++    final byPath = {for (final i in allItems) i.path: i};
++    final p = store.latestPath(byPath.containsKey);
++    return p == null ? null : byPath[p];
+   }
+ 
+   // Tap one file -> the queue is every file in the same folder, in order.
+@@ -358,7 +395,8 @@
+     final it = list[i];
+     final same = list.where((x) => x.folderPath == it.folderPath).toList()
+       ..sort((a, b) => compareItems(a, b, sortMode));
+-    await play(same, same.indexOf(it));
++    final at = same.indexWhere((x) => x.path == it.path);
++    await play(same, at < 0 ? 0 : at);
+   }
+ 
+   Future<void> jumpTo(MediaItem it) async {
+--- a/ui.dart	2026-12-02 20:43:51.368689496 +0000
++++ b/ui.dart	2026-12-02 20:44:09.306219056 +0000
+@@ -16,6 +16,11 @@
+   return HSLColor.fromAHSL(1, ((h % 360) + shift) % 360, 0.55, light).toColor();
+ }
+ 
++// A name that tells videos apart: "Episode 2 · Series name" (episodes) or the
++// normal title. The long series name alone made every episode look the same.
++String shortLabel(MediaItem it) =>
++    it.isEpisode ? '${it.episodeLabel} · ${it.title}' : it.displayTitle;
++
+ void openPlayer(BuildContext context) {
+   Navigator.of(context)
+       .push(MaterialPageRoute(builder: (_) => const PlayerPage()));
+@@ -605,11 +610,11 @@
+                       crossAxisAlignment: CrossAxisAlignment.start,
+                       mainAxisSize: MainAxisSize.min,
+                       children: [
+-                        Text(it.displayTitle,
++                        Text(shortLabel(it),
+                             maxLines: 1,
+                             overflow: TextOverflow.ellipsis,
+                             style: const TextStyle(fontWeight: FontWeight.w600)),
+-                        Text(it.folder,
++                        Text(it.isEpisode ? it.title : it.folder,
+                             maxLines: 1,
+                             overflow: TextOverflow.ellipsis,
+                             style: TextStyle(
+@@ -849,9 +854,12 @@
+                       : Text('${i + 1}'),
+                 ),
+               ),
+-              title: Text(it.displayTitle,
++              title: Text(it.isEpisode ? it.episodeLabel : it.displayTitle,
+                   maxLines: 1, overflow: TextOverflow.ellipsis),
+-              subtitle: Text(it.folder,
++              subtitle: Text(
++                  app.store.entry(it.path) != null
++                      ? 'Resumes at ${fmtDuration(Duration(milliseconds: app.store.entry(it.path)!.posMs))}'
++                      : (it.isEpisode ? it.title : it.folder),
+                   maxLines: 1,
+                   overflow: TextOverflow.ellipsis,
+                   style: const TextStyle(fontSize: 11)),
+@@ -865,63 +873,83 @@
+ }
+ 
+ // "Continue watching": the video you were watching last, at the saved place.
++// It is a const widget, so it must listen for changes ITSELF - otherwise
++// Flutter never rebuilds it and it shows the first value forever.
+ class ContinueCard extends StatelessWidget {
+   const ContinueCard({super.key});
+   @override
+   Widget build(BuildContext context) {
+-    final it = app.continueItem;
+-    final e = it == null ? null : app.store.entry(it.path);
+-    if (it == null || e == null || e.durMs <= 0) return const SizedBox.shrink();
+-    final pos = Duration(milliseconds: e.posMs);
+-    final dur = Duration(milliseconds: e.durMs);
+-    return Padding(
+-      padding: const EdgeInsets.only(top: 10),
+-      child: InkWell(
+-        borderRadius: BorderRadius.circular(16),
+-        onTap: () {
+-          final i = app.allItems.indexOf(it);
+-          if (i >= 0) startPlaying(context, app.allItems, i, folderOnly: true);
+-        },
+-        child: Ink(
+-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+-          decoration: BoxDecoration(
++    return ListenableBuilder(
++      listenable: Listenable.merge([app, app.resumeTick]),
++      builder: (context, _) {
++        final it = app.continueItem;
++        final e = it == null ? null : app.store.entry(it.path);
++        if (it == null || e == null || e.durMs <= 0) {
++          return const SizedBox.shrink();
++        }
++        final pos = Duration(milliseconds: e.posMs);
++        final dur = Duration(milliseconds: e.durMs);
++        return Padding(
++          padding: const EdgeInsets.only(top: 10),
++          child: InkWell(
+             borderRadius: BorderRadius.circular(16),
+-            color: Colors.white.withAlpha(16),
+-            border: Border.all(color: kAccent.withAlpha(110)),
+-          ),
+-          child: Row(
+-            children: [
+-              const Icon(Icons.play_circle_fill_rounded, size: 38, color: kAccent),
+-              const SizedBox(width: 12),
+-              Expanded(
+-                child: Column(
+-                  crossAxisAlignment: CrossAxisAlignment.start,
+-                  children: [
+-                    Text('Continue watching',
+-                        style: TextStyle(
+-                            fontSize: 11, color: Colors.white.withAlpha(150))),
+-                    Text(it.displayTitle,
+-                        maxLines: 1,
+-                        overflow: TextOverflow.ellipsis,
+-                        style: const TextStyle(
+-                            fontSize: 14, fontWeight: FontWeight.w700)),
+-                    const SizedBox(height: 6),
+-                    LinearProgressIndicator(
+-                      value: (e.posMs / e.durMs).clamp(0.0, 1.0).toDouble(),
+-                      minHeight: 3,
+-                      borderRadius: BorderRadius.circular(3),
++            onTap: () {
++              // look the video up again now: the list may have been rebuilt
++              final i = app.allItems.indexWhere((x) => x.path == it.path);
++              if (i < 0) {
++                app.store.remove(it.path);
++                app.resumeTick.value++;
++                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
++                    content: Text('That video is no longer on your phone')));
++                return;
++              }
++              startPlaying(context, app.allItems, i, folderOnly: true);
++            },
++            child: Ink(
++              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
++              decoration: BoxDecoration(
++                borderRadius: BorderRadius.circular(16),
++                color: Colors.white.withAlpha(16),
++                border: Border.all(color: kAccent.withAlpha(110)),
++              ),
++              child: Row(
++                children: [
++                  const Icon(Icons.play_circle_fill_rounded,
++                      size: 38, color: kAccent),
++                  const SizedBox(width: 12),
++                  Expanded(
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.start,
++                      children: [
++                        Text('Continue watching',
++                            style: TextStyle(
++                                fontSize: 11,
++                                color: Colors.white.withAlpha(150))),
++                        Text(shortLabel(it),
++                            maxLines: 1,
++                            overflow: TextOverflow.ellipsis,
++                            style: const TextStyle(
++                                fontSize: 14, fontWeight: FontWeight.w700)),
++                        const SizedBox(height: 6),
++                        LinearProgressIndicator(
++                          value: (e.posMs / e.durMs).clamp(0.0, 1.0).toDouble(),
++                          minHeight: 3,
++                          borderRadius: BorderRadius.circular(3),
++                        ),
++                        const SizedBox(height: 4),
++                        Text('${fmtDuration(pos)} / ${fmtDuration(dur)}',
++                            style: TextStyle(
++                                fontSize: 11,
++                                color: Colors.white.withAlpha(150))),
++                      ],
+                     ),
+-                    const SizedBox(height: 4),
+-                    Text('${fmtDuration(pos)} / ${fmtDuration(dur)}',
+-                        style: TextStyle(
+-                            fontSize: 11, color: Colors.white.withAlpha(150))),
+-                  ],
+-                ),
++                  ),
++                ],
+               ),
+-            ],
++            ),
+           ),
+-        ),
+-      ),
++        );
++      },
+     );
+   }
+ }
+--- a/player_page.dart	2026-12-02 20:43:51.369648034 +0000
++++ b/player_page.dart	2026-12-02 20:44:09.307102956 +0000
+@@ -488,7 +488,7 @@
+           ),
+           Expanded(
+             child: Text(
+-              item?.displayTitle ?? '',
++              item == null ? '' : shortLabel(item),
+               maxLines: 1,
+               overflow: TextOverflow.ellipsis,
+               style: const TextStyle(fontWeight: FontWeight.w600),
+@@ -758,6 +758,25 @@
+           ),
+           Positioned.fill(child: _gestureLayer()),
+           Positioned.fill(child: _buttonLayer(landscape)),
++          Positioned.fill(
++            child: IgnorePointer(
++              child: StreamBuilder<bool>(
++                stream: app.player.stream.buffering,
++                initialData: app.player.state.buffering,
++                builder: (_, snap) => Center(
++                  child: AnimatedOpacity(
++                    opacity: snap.data == true ? 1 : 0,
++                    duration: const Duration(milliseconds: 200),
++                    child: const SizedBox(
++                      width: 34,
++                      height: 34,
++                      child: CircularProgressIndicator(strokeWidth: 3),
++                    ),
++                  ),
++                ),
++              ),
++            ),
++          ),
+           Positioned.fill(child: IgnorePointer(child: _indicators())),
+         ],
+       );
+@@ -941,20 +960,6 @@
+                       style: const TextStyle(
+                           color: Colors.redAccent, fontSize: 12)),
+                 ),
+-              if (item != null && app.repaired.contains(item))
+-                Padding(
+-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+-                  child: Row(
+-                    children: [
+-                      const Icon(Icons.build_circle_outlined,
+-                          size: 14, color: kAccent),
+-                      const SizedBox(width: 6),
+-                      Text('Live repair active for this file',
+-                          style: TextStyle(
+-                              fontSize: 11, color: Colors.white.withAlpha(150))),
+-                    ],
+-                  ),
+-                ),
+               const QuickActions(),
+               const Divider(height: 1),
+               const Expanded(child: QueueList()),
+--- a/resume_store.dart	2026-12-02 20:43:51.370720146 +0000
++++ b/resume_store.dart	2026-12-02 20:43:51.419796766 +0000
+@@ -87,6 +87,23 @@
+     return pos;
+   }
+ 
++  // the video you touched most recently that still has a saved position
++  String? latestPath(bool Function(String path) exists) {
++    String? best;
++    var bestMs = -1;
++    _m.forEach((k, v) {
++      if (v.updatedMs > bestMs && exists(k)) {
++        best = k;
++        bestMs = v.updatedMs;
++      }
++    });
++    return best;
++  }
++
++  void remove(String path) {
++    if (_m.remove(path) != null) _scheduleWrite();
++  }
++
+   // ---- write ----
+   void setLast(String path) {
+     if (lastPath == path) return;
