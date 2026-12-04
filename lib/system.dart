@@ -11,6 +11,18 @@ class SystemControls {
   // 'portrait' or 'landscape' (null while unknown / flat on a table).
   static void Function(String bucket)? onPhysicalOrientation;
 
+  // A video/song another app asked Kuvio to open ("Open with"): its file path.
+  static void Function(String path)? onOpenFile;
+
+  // At start-up: the file that launched the app, if any.
+  static Future<String?> takeOpenFile() async {
+    try {
+      return await _ch.invokeMethod<String>('takeOpenFile');
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Buttons pressed inside the floating window: 'back', 'toggle', 'fwd'.
   static void Function(String code)? onPipAction;
 
@@ -26,6 +38,9 @@ class SystemControls {
       if (call.method == 'pip') onPip(call.arguments == true);
       if (call.method == 'pipAction') {
         onPipAction?.call(call.arguments as String);
+      }
+      if (call.method == 'openFile') {
+        onOpenFile?.call(call.arguments as String);
       }
       if (call.method == 'orient') {
         onPhysicalOrientation?.call(call.arguments as String);

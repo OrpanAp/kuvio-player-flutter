@@ -5,6 +5,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'library.dart';
 import 'main.dart';
 import 'player_page.dart';
+import 'playlists.dart';
+import 'thumbs.dart';
 
 // =====================================================================
 //  Helpers
@@ -20,6 +22,18 @@ Color hueColor(String key, double light, [double shift = 0]) {
 // normal title. The long series name alone made every episode look the same.
 String shortLabel(MediaItem it) =>
     it.isEpisode ? '${it.episodeLabel} · ${it.title}' : it.displayTitle;
+
+// Lets us open the player from outside a screen (for "Open with Kuvio").
+final navigatorKey = GlobalKey<NavigatorState>();
+
+// A file another app asked us to play: go back to the home screen, then play it.
+void openExternalFile(String path) {
+  final nav = navigatorKey.currentState;
+  if (nav == null) return;
+  nav.popUntil((r) => r.isFirst);
+  nav.push(MaterialPageRoute(builder: (_) => const PlayerPage()));
+  app.play([parseItem(path)], 0);
+}
 
 void openPlayer(BuildContext context) {
   Navigator.of(context)
@@ -49,6 +63,7 @@ class PlayerApp extends StatelessWidget {
       brightness: Brightness.dark,
     );
     return MaterialApp(
+      navigatorKey: navigatorKey,
       title: 'Kuvio',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -90,7 +105,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    const titles = ['Library', 'Music', 'All videos'];
+    const titles = ['Library', 'Music', 'All videos', 'Playlists'];
     return Scaffold(
       appBar: AppBar(
         title: searching
@@ -162,7 +177,8 @@ class _HomeShellState extends State<HomeShell> {
       body: switch (tab) {
         0 => const LibraryTab(),
         1 => const MusicTab(),
-        _ => const AllTab(),
+        2 => const AllTab(),
+        _ => const PlaylistsTab(),
       },
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
@@ -187,6 +203,11 @@ class _HomeShellState extends State<HomeShell> {
                 selectedIcon: Icon(Icons.folder),
                 label: 'All videos',
               ),
+              NavigationDestination(
+                icon: Icon(Icons.queue_music_outlined),
+                selectedIcon: Icon(Icons.queue_music),
+                label: 'Playlists',
+              ),
             ],
           ),
         ],
@@ -206,7 +227,10 @@ class StatusBar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (app.scanning) const LinearProgressIndicator(minHeight: 3),
+            SizedBox(
+              height: 3,
+              child: app.scanning ? const LinearProgressIndicator(minHeight: 3) : null,
+            ),
             const SizedBox(height: 6),
             Text(app.status,
                 style: TextStyle(fontSize: 12, color: Colors.white.withAlpha(140))),
@@ -239,7 +263,7 @@ class EmptyState extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                app.scanning
+                (app.scanning || (!app.scanned && !app.permissionDenied))
                     ? 'Looking for videos on your phone…'
                     : app.permissionDenied
                         ? 'Allow access to your media to see your videos'
@@ -248,7 +272,7 @@ class EmptyState extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 16),
-              if (app.scanning)
+              if ((app.scanning || (!app.scanned && !app.permissionDenied)))
                 const CircularProgressIndicator()
               else
                 FilledButton.icon(
@@ -320,48 +344,82 @@ class CollectionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = collection;
     final n = c.items.length;
-    return InkWell(
+    final cover = c.items.isEmpty ? null : c.items.first;
+    final hasPic = cover != null && !cover.isAudio;
+    const shadow = [Shadow(color: Colors.black87, blurRadius: 6)];
+    return ClipRRect(
       borderRadius: BorderRadius.circular(20),
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => CollectionPage(collection: c, whole: whole),
-      )),
-      child: Ink(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [hueColor(c.key, 0.34), hueColor(c.key, 0.12, 45)],
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // colour behind everything (shows until the picture is ready)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [hueColor(c.key, 0.34), hueColor(c.key, 0.12, 45)],
+              ),
+            ),
           ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: Colors.white.withAlpha(40),
-                child: Text(
-                  c.name.isEmpty ? '?' : c.name[0].toUpperCase(),
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+          if (hasPic) ThumbImage(item: cover, width: 400),
+          if (hasPic)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withAlpha(90),
+                    Colors.black.withAlpha(225),
+                  ],
                 ),
               ),
-              const Spacer(),
-              Text(
-                c.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '$n ${n == 1 ? 'file' : 'files'}',
-                style: TextStyle(fontSize: 12, color: Colors.white.withAlpha(170)),
-              ),
-            ],
+            ),
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: Colors.black.withAlpha(hasPic ? 110 : 40),
+                  child: Text(
+                    c.name.isEmpty ? '?' : c.name[0].toUpperCase(),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  c.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700, shadows: shadow),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$n ${n == 1 ? 'file' : 'files'}',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.white.withAlpha(200),
+                      shadows: shadow),
+                ),
+              ],
+            ),
           ),
-        ),
+          // taps and ripple live in the card's own layer
+          Positioned.fill(
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => CollectionPage(collection: c, whole: whole),
+                )),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -384,12 +442,11 @@ class MusicTab extends StatelessWidget {
           itemBuilder: (context, i) {
             final c = cols[i];
             return ListTile(
-              leading: CircleAvatar(
-                backgroundColor: hueColor(c.key, 0.34),
-                child: const Icon(Icons.music_note_rounded),
-              ),
+              leading: MusicArt(item: c.items.first, size: 52, radius: 14),
               title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text('${c.items.length} songs'),
+              onLongPress: () => showAddToPlaylistSheet(
+                  context, c.items.map((e) => e.path).toList()),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => CollectionPage(collection: c),
               )),
@@ -416,11 +473,13 @@ class AllTab extends StatelessWidget {
           itemBuilder: (context, i) {
             final it = list[i];
             return ListTile(
-              leading: const Icon(Icons.movie_outlined),
+              leading: VideoThumb(
+                  item: it, width: 92, height: 52, playing: app.currentItem == it),
               title: Text(it.displayTitle,
                   maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text(it.folder, maxLines: 1, overflow: TextOverflow.ellipsis),
               selected: app.currentItem == it,
+              onLongPress: () => showAddToPlaylistSheet(context, [it.path]),
               onTap: () => startPlaying(context, list, i, folderOnly: true),
             );
           },
@@ -475,6 +534,14 @@ class CollectionPage extends StatelessWidget {
             SliverAppBar(
               pinned: true,
               expandedHeight: 170,
+              actions: [
+                IconButton(
+                  tooltip: 'Add all to a playlist',
+                  icon: const Icon(Icons.playlist_add_rounded),
+                  onPressed: () => showAddToPlaylistSheet(
+                      context, c.items.map((e) => e.path).toList()),
+                ),
+              ],
               flexibleSpace: FlexibleSpaceBar(
                 title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                 background: Container(
@@ -536,21 +603,17 @@ class CollectionPage extends StatelessWidget {
                   final it = r.item!;
                   final playing = app.currentItem == it;
                   return ListTile(
-                    leading: Container(
-                      width: 44,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: playing ? kAccent : Colors.white.withAlpha(18),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: playing
-                          ? const Icon(Icons.graphic_eq_rounded, size: 22)
-                          : (it.number != null
-                              ? Text('${it.number}',
-                                  style: const TextStyle(fontWeight: FontWeight.w700))
-                              : const Icon(Icons.play_arrow_rounded)),
-                    ),
+                    leading: it.isAudio
+                        ? MusicArt(item: it, size: 48, radius: 13, playing: playing)
+                        : VideoThumb(
+                            item: it,
+                            width: 84,
+                            height: 48,
+                            playing: playing,
+                            badge: it.isEpisode && it.number != null
+                                ? '${it.number}'
+                                : null,
+                          ),
                     title: Text(
                       it.isEpisode ? it.episodeLabel : it.displayTitle,
                       maxLines: 2,
@@ -561,6 +624,7 @@ class CollectionPage extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12)),
                     selected: playing,
+                    onLongPress: () => showAddToPlaylistSheet(context, [it.path]),
                     onTap: () => whole
                         ? startPlaying(context, c.items, r.index)
                         : startPlaying(context, [it], 0),
@@ -603,7 +667,7 @@ class MiniPlayer extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
               child: Row(
                 children: [
-                  const Icon(Icons.graphic_eq_rounded, color: kAccent),
+                  ItemThumb(item: it, height: 40),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -863,6 +927,7 @@ class QueueList extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 11)),
+              onLongPress: () => showAddToPlaylistSheet(context, [it.path]),
               onTap: () => app.jumpTo(it),
             );
           },
@@ -914,8 +979,25 @@ class ContinueCard extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.play_circle_fill_rounded,
-                      size: 38, color: kAccent),
+                  Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      VideoThumb(
+                          item: it,
+                          width: 86,
+                          height: 50,
+                          radius: 10,
+                          showProgress: false),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: Colors.black.withAlpha(120),
+                          shape: BoxShape.circle,
+                        ),
+                        padding: const EdgeInsets.all(2),
+                        child: const Icon(Icons.play_arrow_rounded, size: 24),
+                      ),
+                    ],
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(

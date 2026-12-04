@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'audio_handler.dart';
 import 'library.dart';
 import 'eq.dart';
+import 'playlists.dart';
 import 'prefs.dart';
 import 'resume_store.dart';
 import 'system.dart';
@@ -30,9 +31,15 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized(); // starts the FFmpeg/libmpv engine
   SystemControls.init(onPip: app.setPip);
-  await uiPrefs.load(); // colours & settings (very quick) - no colour flash at start
+  // saved playlists + colours & settings, loaded together (no colour flash at start)
+  await Future.wait([playlistStore.load(), uiPrefs.load()]);
   runApp(const PlayerApp()); // first screen appears immediately
-  unawaited(app.start()); // everything slow happens after it is on screen
+  SystemControls.onOpenFile = openExternalFile; // "Open with Kuvio" while the app is running
+  unawaited(app.start().then((_) async {
+    // "Open with Kuvio" that launched the app
+    final p = await SystemControls.takeOpenFile();
+    if (p != null) openExternalFile(p);
+  })); // everything slow happens after it is on screen
 }
 
 class AppState extends ChangeNotifier {
@@ -68,6 +75,7 @@ class AppState extends ChangeNotifier {
   SortMode sortMode = SortMode.auto;
   String status = '';
   bool scanning = false;
+  bool scanned = false; // true once the first scan has finished
   bool permissionDenied = false;
 
   // ---- playback ----
@@ -299,6 +307,7 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('paths_cache', found);
     scanning = false;
+    scanned = true;
     _setItems();
   }
 
@@ -364,22 +373,30 @@ class AppState extends ChangeNotifier {
       }
       return it.path;
     }));
+    final first = q[start];
+    final saved = store.resumeFor(first.path); // null = start from the beginning
     final medias = <Media>[];
     for (var k = 0; k < q.length; k++) {
-      final m = Media(sources[k]);
+      // the video you continue opens AT the saved place (no waiting and jumping)
+      final m = (k == start && saved != null)
+          ? Media(sources[k], start: saved)
+          : Media(sources[k]);
       _uriToItem[m.uri] = q[k];
       _itemUri[q[k]] = m.uri;
       medias.add(m);
     }
-    final first = q[start];
-    final saved = store.resumeFor(first.path); // null = start from the beginning
-    await player.open(Playlist(medias, index: start), play: saved == null);
+    await player.open(Playlist(medias, index: start), play: true);
     _tracked = first;
     _trackedPos = saved ?? Duration.zero;
     store.setLast(first.path);
     if (saved != null) {
-      await _seekWhenReady(first, saved);
-      await player.play();
+      // safety net: if it did not start at the saved place, jump there
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 1500), () {
+        if (currentItem == first &&
+            player.state.position + const Duration(seconds: 8) < saved) {
+          _seekWhenReady(first, saved);
+        }
+      }));
     }
     _updateNowPlaying();
     notifyListeners();

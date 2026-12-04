@@ -12,6 +12,7 @@ import 'visualizer.dart';
 import 'library.dart';
 import 'main.dart';
 import 'system.dart';
+import 'thumbs.dart';
 import 'ui.dart';
 
 // Volume scale used by the player: 0.0 - 1.0 is the phone's own volume,
@@ -1360,8 +1361,10 @@ class AudioPanel extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.headphones_rounded,
-              size: 64, color: Colors.white.withAlpha(200)),
+          it == null
+              ? Icon(Icons.headphones_rounded,
+                  size: 64, color: Colors.white.withAlpha(200))
+              : MusicArt(item: it, size: 180, radius: 32),
           const SizedBox(height: 10),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
